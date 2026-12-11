@@ -13,13 +13,27 @@ from typing import Any, Dict, Generator, List, Optional, Union
 
 try:
     import yaml
+    # Try to use libyaml C loader for speed
+    try:
+        from yaml import CLoader as YAMLLoader, CDumper as YAMLDumper
+        HAS_LIBYAML = True
+    except ImportError:
+        from yaml import Loader as YAMLLoader, Dumper as YAMLDumper
+        HAS_LIBYAML = False
 except ImportError:
     yaml = None
+    HAS_LIBYAML = False
 
 try:
     import xmltodict
 except ImportError:
     xmltodict = None
+
+try:
+    from lxml import etree
+    HAS_LXML = True
+except ImportError:
+    HAS_LXML = False
 
 try:
     import tomllib
@@ -70,17 +84,46 @@ def parse_json(content: str, **kwargs) -> Any:
 
 
 def parse_yaml(content: str, **kwargs) -> Any:
-    """Parse YAML -> objet Python."""
+    """Parse YAML -> objet Python (utilise libyaml C si dispo)."""
     if yaml is None:
         raise ImportError("PyYAML non installé")
-    return yaml.safe_load(content)
+    loader = YAMLLoader if HAS_LIBYAML else yaml.SafeLoader
+    return yaml.load(content, Loader=loader)
 
 
 def parse_xml(content: str, **kwargs) -> Any:
-    """Parse XML -> dict (via xmltodict)."""
+    """Parse XML -> dict (via xmltodict ou lxml)."""
+    if HAS_LXML:
+        # Parse avec lxml, retourner structure compatible xmltodict
+        root = etree.fromstring(content.encode('utf-8'))
+        return _lxml_to_dict(root)
     if xmltodict is None:
         raise ImportError("xmltodict non installé")
     return xmltodict.parse(content)
+
+
+def _lxml_to_dict(element):
+    """Convertit lxml element -> dict compatible xmltodict."""
+    result = {}
+    if element.attrib:
+        result['@attributes'] = element.attrib
+    if element.text and element.text.strip():
+        if len(element) == 0:
+            return element.text.strip()
+        result['#text'] = element.text.strip()
+    for child in element:
+        child_data = _lxml_to_dict(child)
+        tag = child.tag
+        # Si child_data est un dict avec une seule clé = tag, on "déplie"
+        if isinstance(child_data, dict) and len(child_data) == 1 and tag in child_data:
+            child_data = child_data[tag]
+        if tag in result:
+            if not isinstance(result[tag], list):
+                result[tag] = [result[tag]]
+            result[tag].append(child_data)
+        else:
+            result[tag] = child_data
+    return {element.tag: result}
 
 
 def parse_toml(content: str, **kwargs) -> Any:
@@ -170,22 +213,49 @@ def serialize_json(data: Any, **kwargs) -> str:
 
 
 def serialize_yaml(data: Any, **kwargs) -> str:
-    """Sérialise objet Python -> YAML."""
+    """Sérialise objet Python -> YAML (utilise libyaml C si dispo)."""
     if yaml is None:
         raise ImportError("PyYAML non installé")
-    return yaml.dump(data, allow_unicode=True, sort_keys=False)
+    dumper = YAMLDumper if HAS_LIBYAML else yaml.SafeDumper
+    return yaml.dump(data, allow_unicode=True, sort_keys=False, Dumper=dumper)
 
 
 def serialize_xml(data: Any, **kwargs) -> str:
-    """Sérialise objet Python -> XML (via xmltodict)."""
-    if xmltodict is None:
-        raise ImportError("xmltodict non installé")
+    """Sérialise objet Python -> XML (via lxml si dispo, sinon xmltodict)."""
     root_key = kwargs.get("root", "root")
     if isinstance(data, list):
         data = {"row": data}
     elif not isinstance(data, dict):
         data = {"value": data}
+    
+    if HAS_LXML:
+        root = etree.Element(root_key)
+        _dict_to_lxml(data, root)
+        return etree.tostring(root, pretty_print=True, encoding='unicode')
+    
+    if xmltodict is None:
+        raise ImportError("xmltodict non installé")
     return xmltodict.unparse({root_key: data}, pretty=True)
+
+
+def _dict_to_lxml(data: dict, parent):
+    """Convertit dict -> lxml elements."""
+    for key, value in data.items():
+        if key == '@attributes':
+            for attr_key, attr_val in value.items():
+                parent.set(attr_key, str(attr_val))
+        elif key == '#text':
+            parent.text = str(value)
+        elif isinstance(value, list):
+            for item in value:
+                child = etree.SubElement(parent, key)
+                _dict_to_lxml(item if isinstance(item, dict) else {key: item}, child)
+        elif isinstance(value, dict):
+            child = etree.SubElement(parent, key)
+            _dict_to_lxml(value, child)
+        else:
+            child = etree.SubElement(parent, key)
+            child.text = str(value)
 
 
 def serialize_toml(data: Any, **kwargs) -> str:
