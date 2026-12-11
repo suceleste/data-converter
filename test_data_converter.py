@@ -385,3 +385,67 @@ class TestNewFeatures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestMsgPack(unittest.TestCase):
+    """Tests pour le support MessagePack."""
+
+    def test_detect_msgpack(self):
+        """Test détection format .msgpack et .mpack."""
+        self.assertEqual(detect_format("test.msgpack"), "msgpack")
+        self.assertEqual(detect_format("test.mpack"), "msgpack")
+
+    def test_serialize_msgpack(self):
+        """Test sérialisation MessagePack."""
+        result = serialize(SAMPLE_DATA, "msgpack")
+        self.assertIsInstance(result, bytes)
+        self.assertGreater(len(result), 0)
+
+    def test_parse_msgpack(self):
+        """Test parsing MessagePack."""
+        data = serialize(SAMPLE_DATA, "msgpack")
+        result = parse(data, "msgpack")
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[0]["name"], "Alice")
+
+    def test_convert_csv_to_msgpack(self):
+        """Test conversion CSV -> MessagePack."""
+        result = convert(SAMPLE_CSV, "csv", "msgpack")
+        self.assertIsInstance(result, bytes)
+        parsed = parse(result, "msgpack")
+        self.assertEqual(len(parsed), 3)
+
+    def test_convert_msgpack_to_json(self):
+        """Test conversion MessagePack -> JSON."""
+        data = serialize(SAMPLE_DATA, "msgpack")
+        result = convert(data, "msgpack", "json")
+        parsed = json.loads(result)
+        self.assertEqual(len(parsed), 3)
+
+    def test_file_operations_msgpack(self):
+        """Test lecture/écriture fichiers MessagePack."""
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".msgpack", delete=False) as f:
+            tmp_path = f.name
+        try:
+            serialize_file(SAMPLE_DATA, tmp_path, "msgpack")
+            result = parse_file(tmp_path, "msgpack")
+            self.assertEqual(len(result), 3)
+            self.assertEqual(result[0]["name"], "Alice")
+        finally:
+            import os
+            os.unlink(tmp_path)
+
+    def test_msgpack_smaller_than_json(self):
+        """Test que MessagePack est plus compact que JSON."""
+        data = [{'id': i, 'name': f'item_{i}', 'value': i*1.5} for i in range(100)]
+        msgpack_bytes = serialize(data, "msgpack")
+        json_str = serialize(data, "json")
+        # MessagePack devrait être plus petit (ratio typique 0.5-0.7)
+        self.assertLess(len(msgpack_bytes), len(json_str))
+        ratio = len(json_str) / len(msgpack_bytes)
+        self.assertGreater(ratio, 1.2)  # au moins 20% plus petit
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

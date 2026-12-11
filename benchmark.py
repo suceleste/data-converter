@@ -44,7 +44,7 @@ def run():
     print("=" * 60)
     
     sizes = [100, 1000]
-    formats = ["csv", "json", "yaml", "xml", "toml", "jsonl"]
+    formats = ["csv", "json", "yaml", "xml", "toml", "jsonl", "msgpack"]
     
     results = {}
     

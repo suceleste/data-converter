@@ -45,6 +45,13 @@ try:
 except ImportError:
     tomli_w = None
 
+try:
+    import msgpack
+    HAS_MSGPACK = True
+except ImportError:
+    msgpack = None
+    HAS_MSGPACK = False
+
 
 # ============================================================
 # FORMAT DETECTION
@@ -56,6 +63,7 @@ FORMAT_EXTENSIONS = {
     "yaml": [".yaml", ".yml"],
     "xml": [".xml"],
     "toml": [".toml"],
+    "msgpack": [".msgpack", ".mpack"],
 }
 
 def detect_format(path: Union[str, Path]) -> str:
@@ -133,12 +141,20 @@ def parse_toml(content: str, **kwargs) -> Any:
     return tomllib.loads(content)
 
 
+def parse_msgpack(content: bytes, **kwargs) -> Any:
+    """Parse MessagePack -> objet Python."""
+    if not HAS_MSGPACK:
+        raise ImportError("msgpack non installé")
+    return msgpack.unpackb(content, raw=False)
+
+
 PARSERS = {
     "csv": parse_csv,
     "json": parse_json,
     "yaml": parse_yaml,
     "xml": parse_xml,
     "toml": parse_toml,
+    "msgpack": parse_msgpack,
 }
 
 
@@ -154,7 +170,10 @@ def parse_file(path: Union[str, Path], fmt: Optional[str] = None, **kwargs) -> A
     path = Path(path)
     if fmt is None:
         fmt = detect_format(path)
-    content = path.read_text(encoding="utf-8")
+    if fmt == "msgpack":
+        content = path.read_bytes()
+    else:
+        content = path.read_text(encoding="utf-8")
     return parse(content, fmt, **kwargs)
 
 
@@ -269,6 +288,13 @@ def serialize_toml(data: Any, **kwargs) -> str:
     return tomli_w.dumps(data)
 
 
+def serialize_msgpack(data: Any, **kwargs) -> bytes:
+    """Sérialise objet Python -> MessagePack (bytes)."""
+    if not HAS_MSGPACK:
+        raise ImportError("msgpack non installé")
+    return msgpack.packb(data, use_bin_type=True)
+
+
 def serialize_jsonl(data: Any, **kwargs) -> str:
     """Sérialise liste de dicts -> JSON Lines."""
     lines = []
@@ -290,6 +316,7 @@ SERIALIZERS = {
     "xml": serialize_xml,
     "toml": serialize_toml,
     "jsonl": serialize_jsonl,
+    "msgpack": serialize_msgpack,
 }
 
 
@@ -306,7 +333,10 @@ def serialize_file(data: Any, path: Union[str, Path], fmt: Optional[str] = None,
     if fmt is None:
         fmt = detect_format(path)
     content = serialize(data, fmt, **kwargs)
-    path.write_text(content, encoding="utf-8")
+    if fmt == "msgpack":
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
 
 
 def serialize_stream(rows: Generator, fmt: str, output_path: Union[str, Path], **kwargs) -> None:
@@ -515,9 +545,16 @@ def cli_main(args=None):
             return 1
 
     if ns.output:
-        Path(ns.output).write_text(out_content, encoding="utf-8")
+        out_path = Path(ns.output)
+        if ns.to_fmt == "msgpack":
+            out_path.write_bytes(out_content)
+        else:
+            out_path.write_text(out_content, encoding="utf-8")
     else:
-        print(out_content)
+        if ns.to_fmt == "msgpack":
+            sys.stdout.buffer.write(out_content)
+        else:
+            print(out_content)
     return 0
 
 
