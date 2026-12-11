@@ -294,3 +294,94 @@ class TestEdgeCases(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+class TestNewFeatures(unittest.TestCase):
+    """Tests pour les nouvelles fonctionnalités (Battement 5)."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir)
+
+    def test_jsonl_serialization(self):
+        """Test sérialisation JSON Lines."""
+        result = serialize(SAMPLE_DATA, "jsonl")
+        lines = result.strip().split("\n")
+        self.assertEqual(len(lines), 3)
+        parsed = [json.loads(l) for l in lines]
+        self.assertEqual(parsed[0]["name"], "Alice")
+
+    def test_jsonl_streaming_parse(self):
+        """Test parsing JSONL en streaming."""
+        # Créer fichier JSONL
+        path = Path(self.tmpdir) / "test.jsonl"
+        path.write_text('{"name": "A"}\n{"name": "B"}\n')
+        from data_converter import stream_jsonl
+        rows = list(stream_jsonl(path))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["name"], "A")
+
+    def test_csv_streaming_parse(self):
+        """Test parsing CSV en streaming (mémoire constante)."""
+        path = Path(self.tmpdir) / "big.csv"
+        path.write_text(SAMPLE_CSV)
+        from data_converter import stream_csv
+        rows = list(stream_csv(path))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["name"], "Alice")
+
+    def test_streaming_convert_csv_to_json(self):
+        """Test conversion streaming CSV -> JSON."""
+        from data_converter import convert_stream
+        in_path = Path(self.tmpdir) / "in.csv"
+        out_path = Path(self.tmpdir) / "out.json"
+        in_path.write_text(SAMPLE_CSV)
+        convert_stream(in_path, out_path, "csv", "json")
+        self.assertTrue(out_path.exists())
+        parsed = json.loads(out_path.read_text())
+        self.assertEqual(len(parsed), 3)
+
+    def test_streaming_convert_csv_to_jsonl(self):
+        """Test conversion streaming CSV -> JSONL."""
+        from data_converter import convert_stream
+        in_path = Path(self.tmpdir) / "in.csv"
+        out_path = Path(self.tmpdir) / "out.jsonl"
+        in_path.write_text(SAMPLE_CSV)
+        convert_stream(in_path, out_path, "csv", "jsonl")
+        self.assertTrue(out_path.exists())
+        lines = out_path.read_text().strip().split("\n")
+        self.assertEqual(len(lines), 3)
+
+    def test_config_file_yaml(self):
+        """Test chargement config YAML."""
+        from data_converter import load_config
+        config_path = Path(self.tmpdir) / "config.yaml"
+        config_path.write_text("from_fmt: csv\nto_fmt: json\ndelimiter: ';'\n")
+        cfg = load_config(config_path)
+        self.assertEqual(cfg["from_fmt"], "csv")
+        self.assertEqual(cfg["to_fmt"], "json")
+        self.assertEqual(cfg["delimiter"], ";")
+
+    def test_config_file_json(self):
+        """Test chargement config JSON."""
+        from data_converter import load_config
+        config_path = Path(self.tmpdir) / "config.json"
+        config_path.write_text('{"from_fmt": "yaml", "to_fmt": "toml", "indent": 4}')
+        cfg = load_config(config_path)
+        self.assertEqual(cfg["from_fmt"], "yaml")
+        self.assertEqual(cfg["indent"], 4)
+
+    def test_config_file_toml(self):
+        """Test chargement config TOML."""
+        from data_converter import load_config
+        config_path = Path(self.tmpdir) / "config.toml"
+        config_path.write_text('from_fmt = "json"\nto_fmt = "csv"\nroot = "data"\n')
+        cfg = load_config(config_path)
+        self.assertEqual(cfg["from_fmt"], "json")
+        self.assertEqual(cfg["root"], "data")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

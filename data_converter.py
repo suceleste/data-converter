@@ -9,7 +9,7 @@ import json
 import sys
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Generator, List, Optional, Union
 
 try:
     import yaml
@@ -116,12 +116,39 @@ def parse_file(path: Union[str, Path], fmt: Optional[str] = None, **kwargs) -> A
 
 
 # ============================================================
+# STREAMING PARSERS (pour gros fichiers)
+# ============================================================
+
+def stream_csv(file_path: Union[str, Path], **kwargs) -> Generator[Dict[str, Any], None, None]:
+    """Stream CSV ligne par ligne -> générateur de dicts (mémoire constante)."""
+    delimiter = kwargs.get("delimiter", ",")
+    with open(file_path, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter=delimiter)
+        for row in reader:
+            yield row
+
+
+def stream_jsonl(file_path: Union[str, Path], **kwargs) -> Generator[Any, None, None]:
+    """Stream JSON Lines (un JSON par ligne) -> générateur."""
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                yield json.loads(line)
+
+
+STREAM_PARSERS = {
+    "csv": stream_csv,
+    "jsonl": stream_jsonl,
+}
+
+
+# ============================================================
 # SERIALIZERS (Python object -> format)
 # ============================================================
 
 def serialize_csv(data: Any, **kwargs) -> str:
     """Sérialise liste de dicts -> CSV. Accepte aussi dict avec clé unique contenant liste."""
-    # Si dict avec une seule clé qui contient une liste, extraire la liste
     if isinstance(data, dict) and len(data) == 1:
         val = next(iter(data.values()))
         if isinstance(val, list):
@@ -154,7 +181,6 @@ def serialize_xml(data: Any, **kwargs) -> str:
     if xmltodict is None:
         raise ImportError("xmltodict non installé")
     root_key = kwargs.get("root", "root")
-    # xmltodict attend un dict unique racine
     if isinstance(data, list):
         data = {"row": data}
     elif not isinstance(data, dict):
@@ -166,12 +192,25 @@ def serialize_toml(data: Any, **kwargs) -> str:
     """Sérialise objet Python -> TOML."""
     if tomli_w is None:
         raise ImportError("tomli_w non installé")
-    # TOML attend un dict ; si liste, wrapper dans "row"
     if isinstance(data, list):
         data = {"row": data}
     elif not isinstance(data, dict):
         data = {"value": data}
     return tomli_w.dumps(data)
+
+
+def serialize_jsonl(data: Any, **kwargs) -> str:
+    """Sérialise liste de dicts -> JSON Lines."""
+    lines = []
+    if isinstance(data, dict) and len(data) == 1:
+        val = next(iter(data.values()))
+        if isinstance(val, list):
+            data = val
+    if not isinstance(data, list):
+        data = [data]
+    for item in data:
+        lines.append(json.dumps(item, ensure_ascii=False))
+    return "\n".join(lines) + "\n"
 
 
 SERIALIZERS = {
@@ -180,6 +219,7 @@ SERIALIZERS = {
     "yaml": serialize_yaml,
     "xml": serialize_xml,
     "toml": serialize_toml,
+    "jsonl": serialize_jsonl,
 }
 
 
@@ -197,6 +237,41 @@ def serialize_file(data: Any, path: Union[str, Path], fmt: Optional[str] = None,
         fmt = detect_format(path)
     content = serialize(data, fmt, **kwargs)
     path.write_text(content, encoding="utf-8")
+
+
+def serialize_stream(rows: Generator, fmt: str, output_path: Union[str, Path], **kwargs) -> None:
+    """Sérialise un générateur de lignes vers fichier (streaming)."""
+    output_path = Path(output_path)
+    if fmt == "csv":
+        first = True
+        with open(output_path, "w", encoding="utf-8", newline="") as f:
+            writer = None
+            for row in rows:
+                if first:
+                    fieldnames = list(row.keys())
+                    writer = csv.DictWriter(f, fieldnames=fieldnames)
+                    writer.writeheader()
+                    first = False
+                writer.writerow(row)
+    elif fmt == "jsonl":
+        with open(output_path, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    else:
+        # Pour les autres formats, on materialise (non streaming natif)
+        data = list(rows)
+        serialize_file(data, output_path, fmt, **kwargs)
+
+
+# ============================================================
+# CONFIG FILE SUPPORT
+# ============================================================
+
+def load_config(config_path: Union[str, Path]) -> Dict[str, Any]:
+    """Charge un fichier de config YAML/JSON/TOML."""
+    path = Path(config_path)
+    fmt = detect_format(path)
+    return parse_file(path, fmt)
 
 
 # ============================================================
@@ -219,6 +294,20 @@ def convert_file(
     """Convertit fichier d'un format vers un autre."""
     data = parse_file(input_path, from_fmt, **kwargs)
     serialize_file(data, output_path, to_fmt, **kwargs)
+
+
+def convert_stream(
+    input_path: Union[str, Path],
+    output_path: Union[str, Path],
+    from_fmt: str,
+    to_fmt: str,
+    **kwargs
+) -> None:
+    """Convertit en streaming (mémoire constante) pour gros fichiers CSV/JSONL."""
+    if from_fmt not in STREAM_PARSERS:
+        raise ValueError(f"Streaming non supporté pour format source: {from_fmt}")
+    stream = STREAM_PARSERS[from_fmt](input_path, **kwargs)
+    serialize_stream(stream, to_fmt, output_path, **kwargs)
 
 
 # ============================================================
@@ -245,7 +334,7 @@ def build_cli_parser():
     import argparse
     parser = argparse.ArgumentParser(
         prog="data-converter",
-        description="Convertisseur universel CSV↔JSON↔YAML↔XML↔TOML",
+        description="Convertisseur universel CSV↔JSON↔YAML↔XML↔TOML (+ streaming CSV/JSONL)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Exemples:
@@ -253,22 +342,27 @@ Exemples:
   cat data.csv | data-converter -f csv -t yaml > data.yaml
   data-converter -f json -t csv *.json --batch --out-dir ./converted/
   data-converter -f yaml -t json config.yaml --schema schema.json
+  data-converter -f csv -t json huge.csv --stream -o out.json
+  data-converter --config conversion.yaml
         """
     )
-    parser.add_argument("-f", "--from", dest="from_fmt", choices=list(PARSERS.keys()),
+    parser.add_argument("-f", "--from", dest="from_fmt", choices=list(PARSERS.keys()) + ["jsonl"],
                         help="Format source (auto-détecté si omis)")
     parser.add_argument("-t", "--to", dest="to_fmt", choices=list(SERIALIZERS.keys()),
-                        required=True, help="Format cible")
+                        help="Format cible (requis sauf avec --config)")
     parser.add_argument("inputs", nargs="*", help="Fichiers d'entrée (stdin si omis)")
     parser.add_argument("-o", "--output", help="Fichier de sortie (stdout si omis)")
     parser.add_argument("--batch", action="store_true",
                         help="Mode batch: convertir tous les inputs vers out-dir")
     parser.add_argument("--out-dir", default=".", help="Dossier de sortie pour --batch")
     parser.add_argument("--schema", help="Fichier schéma JSON pour validation (optionnel)")
+    parser.add_argument("--config", help="Fichier de config YAML/JSON/TOML (remplace options CLI)")
+    parser.add_argument("--stream", action="store_true",
+                        help="Mode streaming pour gros fichiers (CSV/JSONL seulement)")
     parser.add_argument("--delimiter", default=",", help="Délimiteur CSV (défaut: ',')")
     parser.add_argument("--indent", type=int, default=2, help="Indentation JSON/YAML (défaut: 2)")
     parser.add_argument("--root", default="root", help="Nom racine XML/TOML (défaut: 'root')")
-    parser.add_argument("-v", "--version", action="version", version="data-converter 0.1.0")
+    parser.add_argument("-v", "--version", action="version", version="data-converter 1.0.0")
     return parser
 
 
@@ -278,9 +372,34 @@ def cli_main(args=None):
     parser = build_cli_parser()
     ns = parser.parse_args(args)
 
+    # Config file override
+    if ns.config:
+        cfg = load_config(ns.config)
+        for k, v in cfg.items():
+            if hasattr(ns, k) and getattr(ns, k) is None:
+                setattr(ns, k, v)
+
+    # Streaming mode
+    if ns.stream:
+        if not ns.inputs or len(ns.inputs) != 1:
+            print("Mode streaming: un seul fichier d'entrée requis", file=sys.stderr)
+            return 1
+        if not ns.output:
+            print("Mode streaming: --output requis", file=sys.stderr)
+            return 1
+        in_path = Path(ns.inputs[0])
+        from_fmt = ns.from_fmt or detect_format(in_path)
+        try:
+            convert_stream(in_path, ns.output, from_fmt, ns.to_fmt,
+                           delimiter=ns.delimiter, indent=ns.indent, root=ns.root)
+            print(f"✓ Streaming {in_path} → {ns.output}")
+            return 0
+        except Exception as e:
+            print(f"Erreur streaming: {e}", file=sys.stderr)
+            return 1
+
     # Lecture entrée(s)
     if ns.inputs:
-        # Mode fichiers
         if ns.batch:
             out_dir = Path(ns.out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -300,7 +419,6 @@ def cli_main(args=None):
                     print(f"✗ {inp}: {e}", file=sys.stderr)
             return 0
         else:
-            # Fichier unique
             in_path = Path(ns.inputs[0])
             from_fmt = ns.from_fmt or detect_format(in_path)
             try:
@@ -312,12 +430,11 @@ def cli_main(args=None):
                 print(f"Erreur: {e}", file=sys.stderr)
                 return 1
     else:
-        # Mode stdin
         content = sys.stdin.read()
         if not content.strip():
             parser.print_help()
             return 1
-        from_fmt = ns.from_fmt or "json"  # défaut stdin = JSON
+        from_fmt = ns.from_fmt or "json"
         try:
             data = parse(content, from_fmt, delimiter=ns.delimiter)
             if ns.schema:
@@ -327,7 +444,6 @@ def cli_main(args=None):
             print(f"Erreur: {e}", file=sys.stderr)
             return 1
 
-    # Écriture sortie
     if ns.output:
         Path(ns.output).write_text(out_content, encoding="utf-8")
     else:
