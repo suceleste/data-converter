@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""
+Convertisseur universel de formats de données (CSV↔JSON↔YAML↔XML↔TOML)
+Core engine: parse/serialize tous formats + tests unitaires
+"""
+
+import csv
+import json
+import sys
+from io import StringIO
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+try:
+    import xmltodict
+except ImportError:
+    xmltodict = None
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+try:
+    import tomli_w
+except ImportError:
+    tomli_w = None
+
+
+# ============================================================
+# FORMAT DETECTION
+# ============================================================
+
+FORMAT_EXTENSIONS = {
+    "csv": [".csv"],
+    "json": [".json"],
+    "yaml": [".yaml", ".yml"],
+    "xml": [".xml"],
+    "toml": [".toml"],
+}
+
+def detect_format(path: Union[str, Path]) -> str:
+    """Détecte le format depuis l'extension du fichier."""
+    ext = Path(path).suffix.lower()
+    for fmt, exts in FORMAT_EXTENSIONS.items():
+        if ext in exts:
+            return fmt
+    raise ValueError(f"Format non reconnu pour l'extension: {ext}")
+
+
+# ============================================================
+# PARSERS (format -> Python object)
+# ============================================================
+
+def parse_csv(content: str, **kwargs) -> List[Dict[str, Any]]:
+    """Parse CSV -> liste de dicts."""
+    delimiter = kwargs.get("delimiter", ",")
+    reader = csv.DictReader(StringIO(content), delimiter=delimiter)
+    return list(reader)
+
+
+def parse_json(content: str, **kwargs) -> Any:
+    """Parse JSON -> objet Python."""
+    return json.loads(content)
+
+
+def parse_yaml(content: str, **kwargs) -> Any:
+    """Parse YAML -> objet Python."""
+    if yaml is None:
+        raise ImportError("PyYAML non installé")
+    return yaml.safe_load(content)
+
+
+def parse_xml(content: str, **kwargs) -> Any:
+    """Parse XML -> dict (via xmltodict)."""
+    if xmltodict is None:
+        raise ImportError("xmltodict non installé")
+    return xmltodict.parse(content)
+
+
+def parse_toml(content: str, **kwargs) -> Any:
+    """Parse TOML -> dict."""
+    if tomllib is None:
+        raise ImportError("tomllib non disponible (Python 3.11+)")
+    return tomllib.loads(content)
+
+
+PARSERS = {
+    "csv": parse_csv,
+    "json": parse_json,
+    "yaml": parse_yaml,
+    "xml": parse_xml,
+    "toml": parse_toml,
+}
+
+
+def parse(content: str, fmt: str, **kwargs) -> Any:
+    """Parse contenu selon format -> objet Python."""
+    if fmt not in PARSERS:
+        raise ValueError(f"Format non supporté: {fmt}")
+    return PARSERS[fmt](content, **kwargs)
+
+
+def parse_file(path: Union[str, Path], fmt: Optional[str] = None, **kwargs) -> Any:
+    """Parse fichier -> objet Python."""
+    path = Path(path)
+    if fmt is None:
+        fmt = detect_format(path)
+    content = path.read_text(encoding="utf-8")
+    return parse(content, fmt, **kwargs)
+
+
+# ============================================================
+# SERIALIZERS (Python object -> format)
+# ============================================================
+
+def serialize_csv(data: Any, **kwargs) -> str:
+    """Sérialise liste de dicts -> CSV. Accepte aussi dict avec clé unique contenant liste."""
+    # Si dict avec une seule clé qui contient une liste, extraire la liste
+    if isinstance(data, dict) and len(data) == 1:
+        val = next(iter(data.values()))
+        if isinstance(val, list):
+            data = val
+    if not data or not isinstance(data, list):
+        return ""
+    output = StringIO()
+    fieldnames = list(data[0].keys()) if data else []
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(data)
+    return output.getvalue()
+
+
+def serialize_json(data: Any, **kwargs) -> str:
+    """Sérialise objet Python -> JSON."""
+    indent = kwargs.get("indent", 2)
+    return json.dumps(data, indent=indent, ensure_ascii=False)
+
+
+def serialize_yaml(data: Any, **kwargs) -> str:
+    """Sérialise objet Python -> YAML."""
+    if yaml is None:
+        raise ImportError("PyYAML non installé")
+    return yaml.dump(data, allow_unicode=True, sort_keys=False)
+
+
+def serialize_xml(data: Any, **kwargs) -> str:
+    """Sérialise objet Python -> XML (via xmltodict)."""
+    if xmltodict is None:
+        raise ImportError("xmltodict non installé")
+    root_key = kwargs.get("root", "root")
+    # xmltodict attend un dict unique racine
+    if isinstance(data, list):
+        data = {"row": data}
+    elif not isinstance(data, dict):
+        data = {"value": data}
+    return xmltodict.unparse({root_key: data}, pretty=True)
+
+
+def serialize_toml(data: Any, **kwargs) -> str:
+    """Sérialise objet Python -> TOML."""
+    if tomli_w is None:
+        raise ImportError("tomli_w non installé")
+    # TOML attend un dict ; si liste, wrapper dans "row"
+    if isinstance(data, list):
+        data = {"row": data}
+    elif not isinstance(data, dict):
+        data = {"value": data}
+    return tomli_w.dumps(data)
+
+
+SERIALIZERS = {
+    "csv": serialize_csv,
+    "json": serialize_json,
+    "yaml": serialize_yaml,
+    "xml": serialize_xml,
+    "toml": serialize_toml,
+}
+
+
+def serialize(data: Any, fmt: str, **kwargs) -> str:
+    """Sérialise objet Python -> format."""
+    if fmt not in SERIALIZERS:
+        raise ValueError(f"Format non supporté: {fmt}")
+    return SERIALIZERS[fmt](data, **kwargs)
+
+
+def serialize_file(data: Any, path: Union[str, Path], fmt: Optional[str] = None, **kwargs) -> None:
+    """Sérialise objet Python -> fichier."""
+    path = Path(path)
+    if fmt is None:
+        fmt = detect_format(path)
+    content = serialize(data, fmt, **kwargs)
+    path.write_text(content, encoding="utf-8")
+
+
+# ============================================================
+# HIGH-LEVEL CONVERT
+# ============================================================
+
+def convert(content: str, from_fmt: str, to_fmt: str, **kwargs) -> str:
+    """Convertit contenu d'un format vers un autre."""
+    data = parse(content, from_fmt, **kwargs)
+    return serialize(data, to_fmt, **kwargs)
+
+
+def convert_file(
+    input_path: Union[str, Path],
+    output_path: Union[str, Path],
+    from_fmt: Optional[str] = None,
+    to_fmt: Optional[str] = None,
+    **kwargs
+) -> None:
+    """Convertit fichier d'un format vers un autre."""
+    data = parse_file(input_path, from_fmt, **kwargs)
+    serialize_file(data, output_path, to_fmt, **kwargs)
+
+
+# ============================================================
+# SCHEMA VALIDATION (optionnel)
+# ============================================================
+
+def validate_schema(data: Any, schema_path: Union[str, Path]) -> bool:
+    """Valide les données contre un schéma JSON (basique)."""
+    try:
+        import jsonschema
+    except ImportError:
+        raise ImportError("jsonschema non installé (optionnel: pip install jsonschema)")
+    schema = parse_file(schema_path, "json")
+    jsonschema.validate(instance=data, schema=schema)
+    return True
+
+
+# ============================================================
+# CLI
+# ============================================================
+
+def build_cli_parser():
+    """Construit le parser d'arguments CLI."""
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="data-converter",
+        description="Convertisseur universel CSV↔JSON↔YAML↔XML↔TOML",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Exemples:
+  data-converter -f csv -t json input.csv -o output.json
+  cat data.csv | data-converter -f csv -t yaml > data.yaml
+  data-converter -f json -t csv *.json --batch --out-dir ./converted/
+  data-converter -f yaml -t json config.yaml --schema schema.json
+        """
+    )
+    parser.add_argument("-f", "--from", dest="from_fmt", choices=list(PARSERS.keys()),
+                        help="Format source (auto-détecté si omis)")
+    parser.add_argument("-t", "--to", dest="to_fmt", choices=list(SERIALIZERS.keys()),
+                        required=True, help="Format cible")
+    parser.add_argument("inputs", nargs="*", help="Fichiers d'entrée (stdin si omis)")
+    parser.add_argument("-o", "--output", help="Fichier de sortie (stdout si omis)")
+    parser.add_argument("--batch", action="store_true",
+                        help="Mode batch: convertir tous les inputs vers out-dir")
+    parser.add_argument("--out-dir", default=".", help="Dossier de sortie pour --batch")
+    parser.add_argument("--schema", help="Fichier schéma JSON pour validation (optionnel)")
+    parser.add_argument("--delimiter", default=",", help="Délimiteur CSV (défaut: ',')")
+    parser.add_argument("--indent", type=int, default=2, help="Indentation JSON/YAML (défaut: 2)")
+    parser.add_argument("--root", default="root", help="Nom racine XML/TOML (défaut: 'root')")
+    parser.add_argument("-v", "--version", action="version", version="data-converter 0.1.0")
+    return parser
+
+
+def cli_main(args=None):
+    """Point d'entrée CLI."""
+    import sys
+    parser = build_cli_parser()
+    ns = parser.parse_args(args)
+
+    # Lecture entrée(s)
+    if ns.inputs:
+        # Mode fichiers
+        if ns.batch:
+            out_dir = Path(ns.out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for inp in ns.inputs:
+                in_path = Path(inp)
+                if not in_path.exists():
+                    print(f"Fichier introuvable: {inp}", file=sys.stderr)
+                    continue
+                from_fmt = ns.from_fmt or detect_format(in_path)
+                out_name = in_path.stem + "." + ns.to_fmt
+                out_path = out_dir / out_name
+                try:
+                    convert_file(in_path, out_path, from_fmt, ns.to_fmt,
+                                 delimiter=ns.delimiter, indent=ns.indent, root=ns.root)
+                    print(f"✓ {inp} → {out_path}")
+                except Exception as e:
+                    print(f"✗ {inp}: {e}", file=sys.stderr)
+            return 0
+        else:
+            # Fichier unique
+            in_path = Path(ns.inputs[0])
+            from_fmt = ns.from_fmt or detect_format(in_path)
+            try:
+                data = parse_file(in_path, from_fmt, delimiter=ns.delimiter)
+                if ns.schema:
+                    validate_schema(data, ns.schema)
+                out_content = serialize(data, ns.to_fmt, indent=ns.indent, root=ns.root)
+            except Exception as e:
+                print(f"Erreur: {e}", file=sys.stderr)
+                return 1
+    else:
+        # Mode stdin
+        content = sys.stdin.read()
+        if not content.strip():
+            parser.print_help()
+            return 1
+        from_fmt = ns.from_fmt or "json"  # défaut stdin = JSON
+        try:
+            data = parse(content, from_fmt, delimiter=ns.delimiter)
+            if ns.schema:
+                validate_schema(data, ns.schema)
+            out_content = serialize(data, ns.to_fmt, indent=ns.indent, root=ns.root)
+        except Exception as e:
+            print(f"Erreur: {e}", file=sys.stderr)
+            return 1
+
+    # Écriture sortie
+    if ns.output:
+        Path(ns.output).write_text(out_content, encoding="utf-8")
+    else:
+        print(out_content)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli_main())

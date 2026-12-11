@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Wrapper d'entrée pour data-converter
+cd "$(dirname "$0")"
+exec .venv/bin/python data_converter.py "$@"
